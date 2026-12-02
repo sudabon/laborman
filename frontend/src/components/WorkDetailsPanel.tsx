@@ -2,6 +2,7 @@ import { Coffee, Pencil, Plus, Trash2, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 
 import { JobCombobox } from "@/components/JobCombobox";
+import { WorkTimeline, type TimelineRow } from "@/components/WorkTimeline";
 import { ZacTaskFields } from "@/components/ZacTaskFields";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -14,11 +15,10 @@ import {
   unresolvedSeriesMessage,
   UNRESOLVED_SERIES_PREFIX,
 } from "@/lib/zacDefaults";
-import type { EntryConflict, Job, WorkBreak, WorkDetails, WorkTask } from "@/types";
+import type { EntryConflict, EntryTimeUpdate, Job, WorkDetails } from "@/types";
 
-type EntryRow =
-  | { kind: "task"; entry: WorkTask }
-  | { kind: "break"; entry: WorkBreak };
+// 一覧の行。タイムラインも同じ並びを使い、行番号を一致させる
+type EntryRow = TimelineRow;
 
 type RowForm = {
   kind: "task" | "break";
@@ -225,6 +225,9 @@ export function WorkDetailsPanel({ workDate, details, onChanged }: WorkDetailsPa
   const deleteRow = (row: EntryRow) =>
     run(() => (row.kind === "task" ? api.deleteTask(row.entry.id) : api.deleteBreak(row.entry.id)));
 
+  // タイムラインで調整した時刻をまとめて保存する（1 行でも失敗したらどの行も変わらない）
+  const saveTimeline = (entries: EntryTimeUpdate[]) => run(() => api.updateEntryTimes(workDate, entries));
+
   const updateForm = (patch: Partial<RowForm>) => setForm((current) => (current ? { ...current, ...patch } : current));
 
   const rowForm = form ? (
@@ -392,6 +395,10 @@ export function WorkDetailsPanel({ workDate, details, onChanged }: WorkDetailsPa
         <table className="w-full min-w-[560px] text-sm">
           <thead>
             <tr className="border-b border-border text-left text-muted-foreground">
+              <th scope="col" className="w-8 py-2 pr-3 font-medium">
+                <span aria-hidden="true">#</span>
+                <span className="sr-only">行番号</span>
+              </th>
               <th scope="col" className="py-2 pr-3 font-medium">開始</th>
               <th scope="col" className="py-2 pr-3 font-medium">終了</th>
               <th scope="col" className="py-2 pr-3 font-medium">ジョブ</th>
@@ -405,16 +412,18 @@ export function WorkDetailsPanel({ workDate, details, onChanged }: WorkDetailsPa
           <tbody>
             {rows.length === 0 ? (
               <tr>
-                <td colSpan={6} className="py-3 text-muted-foreground">
+                <td colSpan={7} className="py-3 text-muted-foreground">
                   まだ記録がありません
                 </td>
               </tr>
             ) : null}
-            {rows.map((row) => {
+            {rows.map((row, index) => {
               const { entry } = row;
               const label = `${formatWorkTime(workDate, entry.start_at)} の${row.kind === "task" ? "タスク" : "休憩"}`;
               return (
                 <tr key={`${row.kind}-${entry.id}`} className="border-b border-border last:border-0">
+                  {/* 行番号はタイムラインの区間の番号と同じ（同じ rows の並び） */}
+                  <td className="py-2 pr-3 tabular-nums text-muted-foreground">{index + 1}</td>
                   <td className="py-2 pr-3 tabular-nums">{formatWorkTime(workDate, entry.start_at)}</td>
                   <td className="py-2 pr-3 tabular-nums">
                     {entry.end_at ? (
@@ -468,6 +477,8 @@ export function WorkDetailsPanel({ workDate, details, onChanged }: WorkDetailsPa
           休憩を追加
         </Button>
       ) : null}
+
+      <WorkTimeline workDate={workDate} rows={rows} now={now} busy={busy} onSave={saveTimeline} />
 
       <p className="text-sm">
         合計 作業 <span className="font-semibold tabular-nums">{formatHoursMinutes(workMinutes)}</span> / 休憩{" "}

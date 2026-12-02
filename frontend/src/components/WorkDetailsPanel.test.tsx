@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { WorkDetailsPanel } from "@/components/WorkDetailsPanel";
+import { ApiError } from "@/lib/api";
 import { EMPTY_WORK_DETAILS } from "@/lib/mail";
 import { createFakeApi } from "@/test/fakeApi";
 import type { WorkDetails } from "@/types";
@@ -49,10 +50,22 @@ function bodyRows(): string[][] {
     .map((row) =>
       within(row)
         .getAllByRole("cell")
-        .slice(0, 5)
+        // 先頭の行番号は rowNumbers で確かめる
+        .slice(1, 6)
         // ジョブ列は 1 行目（ジョブ ID）だけを比べる。作業内容・売上項目は zacOf で確かめる
         .map((cell, index) => (index === 2 ? (cell.childNodes[0]?.textContent ?? "") : (cell.textContent ?? ""))),
     );
+}
+
+/** 一覧の「行番号 ジョブ」（休憩は「(休憩)」）を上から順に返す */
+function rowNumbers(): string[] {
+  return within(screen.getByRole("table"))
+    .getAllByRole("row")
+    .slice(1)
+    .map((row) => {
+      const cells = within(row).getAllByRole("cell");
+      return `${cells[0].textContent} ${cells[3].childNodes[0]?.textContent ?? ""}`;
+    });
 }
 
 beforeEach(() => {
@@ -150,6 +163,104 @@ describe("WorkDetailsPanel", () => {
 
     await waitFor(() => expect(bodyRows()).toEqual([["12:30", "13:30", "(休憩)", "", "1:00"]]));
     expect(holder.fake.state.breaks).toHaveLength(1);
+  });
+
+  it("numbers every row, tasks and breaks alike, in list order", async () => {
+    await holder.fake.api.createTask(WORK_DATE, { job_code: "JOB-A", description: "", start_at: jst("09:00"), end_at: jst("12:00") });
+    await holder.fake.api.createBreak(WORK_DATE, { start_at: jst("12:00"), end_at: jst("13:00") });
+    await holder.fake.api.createTask(WORK_DATE, { job_code: "JOB-B", description: "", start_at: jst("13:00"), end_at: jst("18:00") });
+    render(<Harness />);
+
+    await waitFor(() => expect(rowNumbers()).toEqual(["1 JOB-A", "2 (休憩)", "3 JOB-B"]));
+    expect(within(screen.getByRole("table")).getByRole("columnheader", { name: "行番号" })).toBeInTheDocument();
+
+    // 前に行を足すと振り直す
+    fillTask({ job: "JOB-A", start: "08:00", end: "09:00" });
+    fireEvent.click(within(taskForm()).getByRole("button", { name: "追加" }));
+    await waitFor(() => expect(rowNumbers()).toEqual(["1 JOB-A", "2 JOB-A", "3 (休憩)", "4 JOB-B"]));
+    expect(bodyRows()[0]).toEqual(["08:00", "09:00", "JOB-A", "", "1:00"]);
+  });
+
+  describe("タイムラインで時刻を調整", () => {
+    const timeline = () => screen.getByRole("region", { name: "タイムラインで時刻を調整" });
+    const knob = (name: string) => within(timeline()).getByRole("slider", { name });
+    const press = (name: string, key: string, times = 1) => {
+      for (let i = 0; i < times; i++) fireEvent.keyDown(knob(name), { key });
+    };
+
+    beforeEach(async () => {
+      await holder.fake.api.createTask(WORK_DATE, { job_code: "JOB-A", description: "", start_at: jst("09:00"), end_at: jst("10:30") });
+      await holder.fake.api.createTask(WORK_DATE, { job_code: "JOB-B", description: "", start_at: jst("10:30"), end_at: jst("12:00") });
+    });
+
+    it("saves the adjusted boundary to the work details", async () => {
+      render(<Harness />);
+      await waitFor(() => expect(bodyRows()).toHaveLength(2));
+
+      press("1 と 2 の境目", "PageUp", 3);
+      // 保存前は一覧の時刻は変わらない
+      expect(bodyRows().map((row) => row.slice(0, 2))).toEqual([
+        ["09:00", "10:30"],
+        ["10:30", "12:00"],
+      ]);
+      fireEvent.click(within(timeline()).getByRole("button", { name: "保存" }));
+
+      await waitFor(() =>
+        expect(bodyRows().map((row) => row.slice(0, 2))).toEqual([
+          ["09:00", "10:45"],
+          ["10:45", "12:00"],
+        ]),
+      );
+      expect(within(timeline()).getByRole("button", { name: "保存" })).toBeDisabled();
+      expect(within(timeline()).getByRole("button", { name: "キャンセル" })).toBeDisabled();
+      expect(knob("1 と 2 の境目")).toHaveAttribute("aria-valuetext", "10:45");
+    });
+
+    it("keeps the adjustment and shows the reason when saving fails", async () => {
+      holder.fake.api.updateEntryTimes = async () => {
+        throw new ApiError(404, "2026-10-09 のタスクが見つかりません");
+      };
+      render(<Harness />);
+      await waitFor(() => expect(bodyRows()).toHaveLength(2));
+
+      press("1 と 2 の境目", "PageUp", 3);
+      fireEvent.click(within(timeline()).getByRole("button", { name: "保存" }));
+
+      expect(await screen.findByRole("alert")).toHaveTextContent("保存できませんでした：2026-10-09 のタスクが見つかりません");
+      expect(bodyRows().map((row) => row.slice(0, 2))).toEqual([
+        ["09:00", "10:30"],
+        ["10:30", "12:00"],
+      ]);
+      expect(knob("1 と 2 の境目")).toHaveAttribute("aria-valuetext", "10:45");
+      expect(within(timeline()).getByRole("button", { name: "保存" })).toBeEnabled();
+    });
+
+    it("discards the adjustment when a row's times are edited with the form", async () => {
+      render(<Harness />);
+      await waitFor(() => expect(bodyRows()).toHaveLength(2));
+      press("1 と 2 の境目", "PageUp", 3);
+
+      fireEvent.click(screen.getByRole("button", { name: "10:30 のタスクを編集" }));
+      const edit = screen.getByRole("group", { name: "行を編集" });
+      fireEvent.change(within(edit).getByLabelText("終了"), { target: { value: "12:30" } });
+      fireEvent.click(within(edit).getByRole("button", { name: "保存" }));
+
+      await waitFor(() => expect(bodyRows()[1].slice(0, 2)).toEqual(["10:30", "12:30"]));
+      expect(knob("1 と 2 の境目")).toHaveAttribute("aria-valuetext", "10:30");
+      expect(within(timeline()).getByRole("button", { name: "保存" })).toBeDisabled();
+    });
+
+    it("discards the adjustment when a row is deleted", async () => {
+      render(<Harness />);
+      await waitFor(() => expect(bodyRows()).toHaveLength(2));
+      press("1 と 2 の境目", "PageUp", 3);
+
+      fireEvent.click(screen.getByRole("button", { name: "10:30 のタスクを削除" }));
+
+      await waitFor(() => expect(bodyRows()).toHaveLength(1));
+      expect(within(timeline()).queryByRole("slider")).not.toBeInTheDocument();
+      expect(within(timeline()).getByRole("button", { name: "保存" })).toBeDisabled();
+    });
   });
 
   it("rejects 30:00 for a break without calling the API", async () => {

@@ -1,10 +1,9 @@
-# Spec Delta
+# zac-registration Specification
 
 ## Purpose
-
 laborman が算出したドラフトを、ホストのエージェントが zac の業務報告画面へ安全に入力・保存し、その結果を記録・通知するための機能。誤登録を防ぐ段階的な実行モードと安全ガードを含む。
 
-## ADDED Requirements
+## Requirements
 
 ### Requirement: 一連の実行
 

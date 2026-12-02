@@ -342,6 +342,36 @@ class BreakRead(BaseModel):
         return ensure_utc(value)
 
 
+ENTRY_TIMES_MAX_ENTRIES = 200
+
+
+class EntryTimeUpdate(BaseModel):
+    """一括更新する 1 行の開始・終了時刻。end_at が null なら進行中のまま。"""
+
+    kind: Literal["task", "break"]
+    id: str = Field(min_length=1)
+    start_at: AwareDatetime
+    end_at: AwareDatetime | None
+
+
+class EntryTimesUpdate(BaseModel):
+    entries: list[EntryTimeUpdate] = Field(
+        min_length=1, max_length=ENTRY_TIMES_MAX_ENTRIES
+    )
+
+    @model_validator(mode="after")
+    def unique_entries(self) -> EntryTimesUpdate:
+        keys = [(entry.kind, entry.id) for entry in self.entries]
+        if len(keys) != len(set(keys)):
+            raise ValueError("同じ行が 2 回以上含まれています")
+        return self
+
+
+class EntryTimesRead(BaseModel):
+    tasks: list[TaskRead]
+    breaks: list[BreakRead]
+
+
 class AutomationSettingsBase(BaseModel):
     default_break_start: str = Field(default="12:00", pattern=WORK_TIME_PATTERN)
     default_break_end: str = Field(default="13:00", pattern=WORK_TIME_PATTERN)

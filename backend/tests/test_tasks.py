@@ -433,6 +433,142 @@ def test_break_crud(client: TestClient) -> None:
     assert client.get(f"/api/work-reports/{WORK_DATE}/breaks").json() == []
 
 
+# ---- 時刻の一括更新 ----
+
+
+def put_entry_times(client: TestClient, entries: list[dict[str, object]], day: str = WORK_DATE):
+    return client.put(f"/api/work-reports/{day}/entry-times", json={"entries": entries})
+
+
+def entry(kind: str, entry_id: str, start: str, end: str | None) -> dict[str, object]:
+    return {"kind": kind, "id": entry_id, "start_at": start, "end_at": end}
+
+
+def times_of(client: TestClient, kind: str, day: str = WORK_DATE) -> list[tuple[datetime, datetime | None]]:
+    rows = client.get(f"/api/work-reports/{day}/{kind}").json()
+    return [
+        (as_utc(row["start_at"]), as_utc(row["end_at"]) if row["end_at"] else None)
+        for row in rows
+    ]
+
+
+def test_entry_times_updates_task_and_break_together(client: TestClient, jobs: None) -> None:
+    task = add_task(client, jst("09:00"), jst("10:30"), description="設計レビュー").json()
+    item = add_break(client, jst("10:30"), jst("12:00")).json()
+
+    response = put_entry_times(
+        client,
+        [
+            entry("task", task["id"], jst("09:00"), jst("10:45")),
+            entry("break", item["id"], jst("10:45"), jst("12:00")),
+        ],
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert [as_utc(row["end_at"]) for row in body["tasks"]] == [as_utc(jst("10:45"))]
+    assert [as_utc(row["start_at"]) for row in body["breaks"]] == [as_utc(jst("10:45"))]
+    # ジョブ・内容は変えない
+    saved = client.get(f"/api/work-reports/{WORK_DATE}/tasks").json()[0]
+    assert saved["job_code"] == "JOB-A"
+    assert saved["description"] == "設計レビュー"
+    assert times_of(client, "breaks") == [(as_utc(jst("10:45")), as_utc(jst("12:00")))]
+
+
+def test_entry_times_rejects_all_when_one_is_invalid(client: TestClient, jobs: None) -> None:
+    first = add_task(client, jst("09:00"), jst("10:30")).json()
+    second = add_task(client, jst("10:30"), jst("12:00"), job="JOB-B").json()
+
+    response = put_entry_times(
+        client,
+        [
+            entry("task", first["id"], jst("09:00"), jst("10:45")),
+            entry("task", second["id"], jst("10:45"), jst("10:45")),
+        ],
+    )
+
+    assert response.status_code == 422
+    assert times_of(client, "tasks") == [
+        (as_utc(jst("09:00")), as_utc(jst("10:30"))),
+        (as_utc(jst("10:30")), as_utc(jst("12:00"))),
+    ]
+
+
+def test_entry_times_rejects_entry_of_another_day(client: TestClient, jobs: None) -> None:
+    today = add_task(client, jst("09:00"), jst("10:30")).json()
+    other = add_task(client, jst("09:00", "2026-10-08"), jst("10:30", "2026-10-08"), day="2026-10-08").json()
+
+    response = put_entry_times(
+        client,
+        [
+            entry("task", today["id"], jst("09:00"), jst("10:45")),
+            entry("task", other["id"], jst("10:45"), jst("12:00")),
+        ],
+    )
+
+    assert response.status_code == 404
+    assert times_of(client, "tasks") == [(as_utc(jst("09:00")), as_utc(jst("10:30")))]
+    assert times_of(client, "tasks", "2026-10-08") == [
+        (as_utc(jst("09:00", "2026-10-08")), as_utc(jst("10:30", "2026-10-08")))
+    ]
+
+
+def test_entry_times_rejects_unknown_id(client: TestClient, jobs: None) -> None:
+    add_task(client, jst("09:00"), jst("10:30"))
+    response = put_entry_times(client, [entry("break", "missing", jst("10:30"), jst("11:00"))])
+    assert response.status_code == 404
+
+
+def test_entry_times_keeps_running_entry_running(client: TestClient, jobs: None) -> None:
+    running = add_task(client, jst("13:00"), None).json()
+
+    response = put_entry_times(client, [entry("task", running["id"], jst("13:15"), None)])
+
+    assert response.status_code == 200
+    assert times_of(client, "tasks") == [(as_utc(jst("13:15")), None)]
+
+
+def test_entry_times_cannot_change_running_state(client: TestClient, jobs: None) -> None:
+    done = add_task(client, jst("09:00"), jst("10:30")).json()
+    running = add_task(client, jst("13:00"), None, job="JOB-B").json()
+
+    assert put_entry_times(client, [entry("task", done["id"], jst("09:00"), None)]).status_code == 422
+    assert (
+        put_entry_times(client, [entry("task", running["id"], jst("13:00"), jst("14:00"))]).status_code
+        == 422
+    )
+    assert times_of(client, "tasks") == [
+        (as_utc(jst("09:00")), as_utc(jst("10:30"))),
+        (as_utc(jst("13:00")), None),
+    ]
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"entries": []},
+        {
+            "entries": [
+                {"kind": "task", "id": "x", "start_at": jst("09:00"), "end_at": jst("10:00")},
+                {"kind": "task", "id": "x", "start_at": jst("09:00"), "end_at": jst("10:00")},
+            ]
+        },
+        {"entries": [{"kind": "memo", "id": "x", "start_at": jst("09:00"), "end_at": jst("10:00")}]},
+        {"entries": [{"kind": "task", "id": "x", "start_at": "2026-10-09T09:00:00", "end_at": None}]},
+    ],
+)
+def test_entry_times_request_validation(client: TestClient, payload: dict[str, object]) -> None:
+    assert client.put(f"/api/work-reports/{WORK_DATE}/entry-times", json=payload).status_code == 422
+
+
+def test_entry_times_rejects_out_of_range_time(client: TestClient, jobs: None) -> None:
+    task = add_task(client, jst("09:00"), jst("10:30")).json()
+    response = put_entry_times(
+        client, [entry("task", task["id"], jst("09:00"), jst("06:00", "2026-10-10"))]
+    )
+    assert response.status_code == 422
+
+
 # ---- 自動化設定 ----
 
 

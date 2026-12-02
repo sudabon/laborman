@@ -28,6 +28,8 @@ from app.schemas import (
     BreakCreate,
     BreakRead,
     BreakUpdate,
+    EntryTimesRead,
+    EntryTimesUpdate,
     HealthRead,
     JobCodeChange,
     JobCreate,
@@ -250,6 +252,17 @@ def post_break_start(work_date: date, db: SessionDep) -> BreakRead:
 @router.patch("/breaks/{break_id}", response_model=BreakRead)
 def patch_break(break_id: str, payload: BreakUpdate, db: SessionDep) -> BreakRead:
     return BreakRead.model_validate(repo.update_break(db, break_id, payload))
+
+
+@router.put("/work-reports/{work_date}/entry-times", response_model=EntryTimesRead)
+def put_entry_times(
+    work_date: date, payload: EntryTimesUpdate, db: SessionDep
+) -> EntryTimesRead:
+    tasks, breaks = repo.update_entry_times(db, work_date, payload)
+    return EntryTimesRead(
+        tasks=[TaskRead.model_validate(task) for task in tasks],
+        breaks=[BreakRead.model_validate(item) for item in breaks],
+    )
 
 
 @router.delete("/breaks/{break_id}", status_code=status.HTTP_204_NO_CONTENT)
