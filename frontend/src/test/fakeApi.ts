@@ -1,6 +1,16 @@
 import { ApiError } from "@/lib/api";
 import { automationSettings } from "@/test/fixtures";
-import type { AutomationSettings, Job, WorkBreak, WorkTask, ZacSalesItem, ZacTaskDefault, ZacWorkKind } from "@/types";
+import type {
+  AutomationSettings,
+  EntryTimesResult,
+  EntryTimeUpdate,
+  Job,
+  WorkBreak,
+  WorkTask,
+  ZacSalesItem,
+  ZacTaskDefault,
+  ZacWorkKind,
+} from "@/types";
 
 // テスト用のインメモリ API。時刻は clock を進めて操作する
 export function createFakeApi(workDate = "2026-10-09") {
@@ -154,6 +164,36 @@ export function createFakeApi(workDate = "2026-10-09") {
       const updated = { ...current, start_at: iso(start), end_at: end ? iso(end) : null };
       state.breaks = state.breaks.map((b) => (b.id === id ? updated : b));
       return updated;
+    },
+    deleteTask: async (id: string) => {
+      state.tasks = state.tasks.filter((t) => t.id !== id);
+    },
+    deleteBreak: async (id: string) => {
+      state.breaks = state.breaks.filter((b) => b.id !== id);
+    },
+    // 本物と同じく、全行を検証してからまとめて反映する
+    updateEntryTimes: async (_date: string, entries: EntryTimeUpdate[]): Promise<EntryTimesResult> => {
+      for (const entry of entries) {
+        const list: { id: string; end_at: string | null }[] = entry.kind === "task" ? state.tasks : state.breaks;
+        const current = list.find((item) => item.id === entry.id);
+        if (!current) throw new ApiError(404, `${entry.kind === "task" ? "タスク" : "休憩"}が見つかりません`);
+        if (entry.end_at && new Date(entry.end_at) <= new Date(entry.start_at)) {
+          throw new ApiError(422, "終了時刻は開始時刻より後にしてください");
+        }
+        if ((entry.end_at === null) !== (current.end_at === null)) {
+          throw new ApiError(422, "時刻の一括更新では進行中かどうかを変えられません");
+        }
+      }
+      const times = (kind: EntryTimeUpdate["kind"], id: string) => {
+        const entry = entries.find((item) => item.kind === kind && item.id === id);
+        return entry ? { start_at: iso(entry.start_at), end_at: entry.end_at ? iso(entry.end_at) : null } : {};
+      };
+      state.tasks = state.tasks.map((t) => ({ ...t, ...times("task", t.id) }));
+      state.breaks = state.breaks.map((b) => ({ ...b, ...times("break", b.id) }));
+      return {
+        tasks: state.tasks.filter((t) => entries.some((e) => e.kind === "task" && e.id === t.id)),
+        breaks: state.breaks.filter((b) => entries.some((e) => e.kind === "break" && e.id === b.id)),
+      };
     },
     getAutomationSettings: async () => state.automation,
     getSalesItems: async () => state.salesItems,

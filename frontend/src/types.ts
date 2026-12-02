@@ -163,6 +163,19 @@ export type WorkBreakInput = {
   end_at: string | null;
 };
 
+// 業務明細の時刻の一括更新（タイムラインの保存）。end_at が null の行は進行中のまま
+export type EntryTimeUpdate = {
+  kind: "task" | "break";
+  id: string;
+  start_at: string;
+  end_at: string | null;
+};
+
+export type EntryTimesResult = {
+  tasks: WorkTask[];
+  breaks: WorkBreak[];
+};
+
 export type AutomationSettings = {
   id: string;
   default_break_start: string;

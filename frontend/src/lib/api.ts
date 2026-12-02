@@ -4,6 +4,8 @@ import type {
   AutomationSettings,
   AutomationSettingsInput,
   EntryConflict,
+  EntryTimesResult,
+  EntryTimeUpdate,
   Job,
   JobCodeChange,
   JobCreate,
@@ -190,6 +192,11 @@ export const api = {
   startBreak: (workDate: string) =>
     request<WorkBreak>(`/api/work-reports/${workDate}/breaks/start`, { method: "POST" }),
   stopBreak: (breakId: string) => request<WorkBreak>(`/api/breaks/${breakId}/stop`, { method: "POST" }),
+  updateEntryTimes: (workDate: string, entries: EntryTimeUpdate[]) =>
+    request<EntryTimesResult>(`/api/work-reports/${workDate}/entry-times`, {
+      method: "PUT",
+      body: JSON.stringify({ entries }),
+    }),
 
   getZacDraft: (workDate: string) => request<ZacDraft>(`/api/work-reports/${workDate}/zac-draft`),
   getZacRuns: (workDate: string) => request<ZacSyncRun[]>(`/api/zac-sync-runs?work_date=${workDate}&limit=10`),

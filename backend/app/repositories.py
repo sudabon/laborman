@@ -33,6 +33,7 @@ from app.schemas import (
     AutomationSettingsBase,
     BreakCreate,
     BreakUpdate,
+    EntryTimesUpdate,
     JobCodeChange,
     JobCreate,
     JobUpdate,
@@ -605,6 +606,40 @@ def update_break(db: Session, break_id: str, data: BreakUpdate) -> WorkBreak:
     commit_entry(db)
     db.refresh(item)
     return item
+
+
+def update_entry_times(
+    db: Session, work_date: date, data: EntryTimesUpdate
+) -> tuple[list[WorkTask], list[WorkBreak]]:
+    """タスク・休憩の開始・終了時刻をまとめて更新する（業務明細のタイムライン用）。
+
+    全行を検証してから代入するので、1 行でも不正なら DB は変わらない。
+    ジョブ・内容・作業内容・売上項目と、進行中かどうかは変えない。
+    """
+    report = find_report(db, work_date)
+    planned: list[tuple[WorkTask | WorkBreak, datetime, datetime | None]] = []
+    for item in data.entries:
+        entry: WorkTask | WorkBreak | None = (
+            db.get(WorkTask, item.id) if item.kind == "task" else db.get(WorkBreak, item.id)
+        )
+        if entry is None or report is None or entry.work_report_id != report.id:
+            label = "タスク" if item.kind == "task" else "休憩"
+            raise NotFoundError(f"{work_date.isoformat()} の{label}が見つかりません")
+        start_at = utc(item.start_at)
+        end_at = ensure_utc(item.end_at)
+        validate_entry_times(work_date, start_at, end_at)
+        if (end_at is None) != (entry.end_at is None):
+            raise InvalidInputError("時刻の一括更新では進行中かどうかを変えられません")
+        planned.append((entry, start_at, end_at))
+    for entry, start_at, end_at in planned:
+        entry.start_at = start_at
+        entry.end_at = end_at
+    commit_entry(db)
+    for entry, _, _ in planned:
+        db.refresh(entry)
+    tasks = [entry for entry, _, _ in planned if isinstance(entry, WorkTask)]
+    breaks = [entry for entry, _, _ in planned if isinstance(entry, WorkBreak)]
+    return tasks, breaks
 
 
 def delete_break(db: Session, break_id: str) -> None:

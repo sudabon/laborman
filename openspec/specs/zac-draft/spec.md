@@ -1,10 +1,9 @@
-# Spec Delta
+# zac-draft Specification
 
 ## Purpose
-
 勤務日ごとに zac へ入力する内容（ドラフト）と、その内容で登録してよいかの検証結果を laborman が一元的に算出し、UI とエージェントが同じ結果を使えるようにするための機能。
 
-## ADDED Requirements
+## Requirements
 
 ### Requirement: ドラフトの提供
 
